@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: milo-server
+    runtime: node
+    plan: starter
+    buildCommand: npm ci --omit=dev
+    startCommand: node index.js
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: 0.0.0.0
+      - key: DATA_FILE
+        value: /var/data/users.json
+      - key: CORS_ORIGIN
+        value: "*"
+      - key: TURN_DURATION_MS
+        value: "20000"
+      - key: RECONNECT_GRACE_MS
+        value: "30000"
+      - key: AUTH_RATE_LIMIT_MAX
+        value: "30"
+    disk:
+      name: milo-data
+      mountPath: /var/data
+      sizeGB: 1

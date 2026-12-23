@@ -1,0 +1,21 @@
+services:
+  milo-server:
+    build: .
+    container_name: milo-server
+    restart: unless-stopped
+    ports:
+      - "${PORT:-3001}:3001"
+    environment:
+      NODE_ENV: production
+      PORT: 3001
+      HOST: 0.0.0.0
+      DATA_FILE: /app/data/users.json
+      CORS_ORIGIN: ${CORS_ORIGIN:-*}
+      TURN_DURATION_MS: ${TURN_DURATION_MS:-20000}
+      RECONNECT_GRACE_MS: ${RECONNECT_GRACE_MS:-30000}
+      AUTH_RATE_LIMIT_MAX: ${AUTH_RATE_LIMIT_MAX:-30}
+    volumes:
+      - milo_data:/app/data
+
+volumes:
+  milo_data:

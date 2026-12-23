@@ -1,0 +1,16 @@
+{
+  "name": "milo-server",
+  "version": "1.0.0",
+  "description": "Real-time room and Tic-Tac-Toe server for Milo party game app",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "test": "node --test test/*.test.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}
