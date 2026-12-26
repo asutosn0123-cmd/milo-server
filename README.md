@@ -1,12 +1,17 @@
 # Milo Backend Server
 
-Real-time multiplayer **Tic-Tac-Toe room server** + **authentication & stats API** for the **Milo** mobile/web app.
+Real-time multiplayer **party game room server** + **auth, friends, shop, gifting & leaderboard API** for the **Milo** mobile/web app.
 
-## Stack
+## Stack & Features
 - Node.js `>=18` (zero framework bloat — only `ws` dependency)
-- Auth: `scrypt` password hashing with per-user random salt + SHA-256 hashed session tokens stored atomically in `DATA_FILE` (`./data/users.json`)
-- Rate limiting: per-IP sliding 60s window on `/api/auth/signup` and `/api/auth/login`
-- Rooms: authoritative in-memory Tic-Tac-Toe engine, 6-character room codes, 20s turn timer with auto-play, 30s reconnect grace, spectator mode, live chat, emoji reactions, mic status sync
+- **7 Live Party Games**: Tic-Tac-Toe, Draw & Guess, Rock Paper Scissors, Trivia Race, Candy Match (2-Min Battle), Connect 4 (7×6), and Word Scramble
+- **Auth (required)**: `scrypt` password hashing with per-user random salt + SHA-256 hashed session tokens stored atomically in `DATA_FILE` (`./data/users.json`)
+- **Friends & Direct Invites**: Mutual add/remove by username, live `in_room` / `online` / `offline` presence, real-time room invite push
+- **Shop, Avatar Frames & VIP**: Coin Store packs (Test/Demo Mode), 24h daily bonus, 6 gifts with per-gift tracking (`giftCounts`), 7 avatar frames including **VIP Gold** (`isVip: true`)
+- **Leaderboard**: Tabbed rankings by `wins`, `coins`, or `gifts`
+- **Voice Chat Signaling**: WebRTC `voice_signal` relay + animated `speaking` indicator broadcast (supports optional user-configured TURN servers on mobile)
+- **Live Ping**: `ping` / `pong` echoes `clientTs` for RTT ms display in rooms
+- **Rate limiting**: per-IP sliding 60s window on `/api/auth/signup` and `/api/auth/login`
 
 ---
 
@@ -101,14 +106,23 @@ This folder includes `render.yaml`:
 | --- | --- | --- | --- |
 | `GET` | `/health` | — | Health check + live room/player counts |
 | `GET` | `/api/rooms/public` | — | Open/watchable public rooms |
-| `GET` | `/api/leaderboard?limit=20` | — | Top players ranked by wins then coins |
+| `GET` | `/api/leaderboard?by=wins\|coins\|gifts&limit=20` | — | Top players ranked by wins, coins, or gifts received |
+| `GET` | `/api/shop/catalog` | — | Avatar frames, gift catalog & coin packs |
+| `POST` | `/api/shop/buy-frame` | Bearer | Purchase & equip an avatar frame (`frameId`) |
+| `POST` | `/api/shop/equip-frame` | Bearer | Equip an owned avatar frame (`frameId`) |
+| `GET` | `/api/wallet/catalog` | — | Gift catalog & coin packs (Demo/Test mode) |
+| `POST` | `/api/wallet/buy-coins` | Bearer | Credit demo coin pack (`packId`) |
+| `POST` | `/api/wallet/daily-bonus` | Bearer | Claim +50 free coins once every 24h |
+| `GET` | `/api/friends` | Bearer | Mutual friends list sorted by live presence |
+| `POST` | `/api/friends/add` | Bearer | Mutually add friend (`username`) |
+| `POST` | `/api/friends/remove` | Bearer | Mutually remove friend (`friendId`) |
 | `POST` | `/api/auth/signup` | — | Register account (`name`, `email`, `password`, `avatarId`) |
 | `POST` | `/api/auth/login` | — | Login (`identifier` email or username, `password`) |
 | `GET` | `/api/auth/me` | Bearer | Restore session & fetch user |
 | `POST` | `/api/auth/profile` | Bearer | Update `name` / `avatarId` |
 | `POST` | `/api/auth/logout` | Bearer | Revoke session token |
 
-WebSocket endpoint: **`/ws`**.
+WebSocket endpoint: **`/ws`** (supports `hello`, `create_room`, `join_room`, `quick_match`, `move`, `draw_*`, `rps_pick`, `quiz_answer`, `candy_score`, `connect4_drop`, `scramble_guess`, `send_gift`, `buy_coins`, `buy_frame`, `equip_frame`, `list_friends`, `add_friend`, `remove_friend`, `invite_friend`, `leaderboard`, `speaking`, `voice_signal`, `ping`).
 
 ---
 

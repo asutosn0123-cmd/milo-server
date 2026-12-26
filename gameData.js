@@ -1,4 +1,12 @@
-const GAME_TYPES = ['tic_tac_toe', 'draw_guess', 'rps', 'quiz', 'candy_match'];
+const GAME_TYPES = [
+  'tic_tac_toe',
+  'draw_guess',
+  'rps',
+  'quiz',
+  'candy_match',
+  'connect4',
+  'word_scramble',
+];
 
 const DRAW_WORDS = [
   { word: 'apple', category: 'Food' },
@@ -222,13 +230,124 @@ const COIN_PACKS = [
   { id: 'royal', label: 'Royal Chest', coins: 3000, priceInr: 399, tag: 'BEST VALUE' },
 ];
 
+const SCRAMBLE_WORDS = [
+  { word: 'planet', category: 'Space' },
+  { word: 'rocket', category: 'Space' },
+  { word: 'galaxy', category: 'Space' },
+  { word: 'mango', category: 'Food' },
+  { word: 'pizza', category: 'Food' },
+  { word: 'cookie', category: 'Food' },
+  { word: 'coffee', category: 'Drink' },
+  { word: 'guitar', category: 'Music' },
+  { word: 'melody', category: 'Music' },
+  { word: 'tiger', category: 'Animal' },
+  { word: 'dolphin', category: 'Animal' },
+  { word: 'penguin', category: 'Animal' },
+  { word: 'castle', category: 'Place' },
+  { word: 'island', category: 'Place' },
+  { word: 'jungle', category: 'Nature' },
+  { word: 'rainbow', category: 'Nature' },
+  { word: 'volcano', category: 'Nature' },
+  { word: 'thunder', category: 'Nature' },
+  { word: 'diamond', category: 'Object' },
+  { word: 'compass', category: 'Object' },
+  { word: 'lantern', category: 'Object' },
+  { word: 'balloon', category: 'Object' },
+  { word: 'cricket', category: 'Sport' },
+  { word: 'trophy', category: 'Sport' },
+  { word: 'puzzle', category: 'Game' },
+  { word: 'wizard', category: 'Fun' },
+  { word: 'pirate', category: 'Fun' },
+  { word: 'dragon', category: 'Fun' },
+  { word: 'camera', category: 'Tech' },
+  { word: 'laptop', category: 'Tech' },
+];
+
+function scrambleWord(word) {
+  const letters = String(word).toUpperCase().split('');
+  if (letters.length <= 1) return letters.join('');
+  for (let attempt = 0; attempt < 12; attempt++) {
+    const arr = [...letters];
+    for (let i = arr.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [arr[i], arr[j]] = [arr[j], arr[i]];
+    }
+    if (arr.join('') !== letters.join('')) return arr.join('');
+  }
+  return letters.reverse().join('');
+}
+
+function pickRandomScrambleSet(count = 5) {
+  const pool = [...SCRAMBLE_WORDS];
+  for (let i = pool.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [pool[i], pool[j]] = [pool[j], pool[i]];
+  }
+  return pool.slice(0, Math.min(count, pool.length)).map((item) => ({
+    word: item.word,
+    category: item.category,
+    scrambled: scrambleWord(item.word),
+  }));
+}
+
+function checkConnect4Winner(board) {
+  const ROWS = 6;
+  const COLS = 7;
+  const idx = (r, c) => r * COLS + c;
+  const dirs = [
+    [0, 1],
+    [1, 0],
+    [1, 1],
+    [1, -1],
+  ];
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      const val = board[idx(r, c)];
+      if (!val) continue;
+      for (const [dr, dc] of dirs) {
+        const line = [idx(r, c)];
+        let ok = true;
+        for (let step = 1; step < 4; step++) {
+          const nr = r + dr * step;
+          const nc = c + dc * step;
+          if (nr < 0 || nr >= ROWS || nc < 0 || nc >= COLS || board[idx(nr, nc)] !== val) {
+            ok = false;
+            break;
+          }
+          line.push(idx(nr, nc));
+        }
+        if (ok) return { winner: val, winLine: line };
+      }
+    }
+  }
+  if (board.every((cell) => cell !== null)) {
+    return { winner: 'DRAW', winLine: null };
+  }
+  return { winner: null, winLine: null };
+}
+
+const FRAME_CATALOG = [
+  { id: 'none', name: 'Classic', cost: 0, grantsVip: false, tag: 'FREE' },
+  { id: 'neon_pulse', name: 'Neon Pulse', cost: 100, grantsVip: false, tag: '' },
+  { id: 'cyber_mint', name: 'Cyber Mint', cost: 150, grantsVip: false, tag: '' },
+  { id: 'sakura', name: 'Sakura Glow', cost: 200, grantsVip: false, tag: '' },
+  { id: 'starlight', name: 'Starlight', cost: 300, grantsVip: false, tag: 'POPULAR' },
+  { id: 'royal_flame', name: 'Royal Flame', cost: 400, grantsVip: false, tag: '' },
+  { id: 'vip_gold', name: 'VIP Gold', cost: 500, grantsVip: true, tag: 'VIP BADGE' },
+];
+
 module.exports = {
   GAME_TYPES,
   DRAW_WORDS,
   QUIZ_QUESTIONS,
+  SCRAMBLE_WORDS,
   GIFT_CATALOG,
   COIN_PACKS,
+  FRAME_CATALOG,
   maskWord,
   pickRandomQuizSet,
+  scrambleWord,
+  pickRandomScrambleSet,
+  checkConnect4Winner,
   rpsWinner,
 };

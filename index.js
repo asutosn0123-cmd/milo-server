@@ -5,7 +5,7 @@ const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
 const { RoomManager } = require('./roomManager');
 const { AuthStore } = require('./authStore');
-const { GIFT_CATALOG, COIN_PACKS } = require('./gameData');
+const { GIFT_CATALOG, COIN_PACKS, FRAME_CATALOG } = require('./gameData');
 
 function loadEnvFile(filePath = path.join(__dirname, '.env')) {
   if (!fs.existsSync(filePath)) return;
@@ -178,6 +178,24 @@ function schedulePublicRoomsBroadcast() {
   if (publicBroadcastTimer.unref) publicBroadcastTimer.unref();
 }
 
+function getFriendsForUser(userId) {
+  return authStore.getFriendsList(userId, (fid) => {
+    const info = roomManager.getUserRoomInfo(fid);
+    if (info) return { status: 'in_room', roomCode: info.code, roomGameType: info.gameType };
+    if (clients.has(fid)) return { status: 'online', roomCode: null, roomGameType: null };
+    return { status: 'offline', roomCode: null, roomGameType: null };
+  });
+}
+
+function pushFriendsList(userId) {
+  const entry = clients.get(userId);
+  if (!entry || !entry.userId) return;
+  sendJson(entry.ws, {
+    type: 'friends_list',
+    friends: getFriendsForUser(userId),
+  });
+}
+
 function serveStaticFile(req, res) {
   if (!fs.existsSync(STATIC_DIR)) {
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -243,10 +261,124 @@ const server = http.createServer(async (req, res) => {
   if (pathname === '/api/leaderboard' && req.method === 'GET') {
     const urlObj = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
     const limit = Number(urlObj.searchParams.get('limit') || 20);
+    const by = String(urlObj.searchParams.get('by') || 'wins');
     respondJson(res, 200, {
       ok: true,
-      leaderboard: authStore.getLeaderboard(limit),
+      sortBy: by,
+      leaderboard: authStore.getLeaderboard(limit, by),
     });
+    return;
+  }
+
+  if (pathname === '/api/shop/catalog' && req.method === 'GET') {
+    respondJson(res, 200, {
+      ok: true,
+      frames: FRAME_CATALOG,
+      gifts: GIFT_CATALOG,
+      packs: COIN_PACKS,
+    });
+    return;
+  }
+
+  if (pathname === '/api/shop/buy-frame' && req.method === 'POST') {
+    try {
+      const token = getBearerToken(req);
+      const user = authStore.getUserByToken(token);
+      if (!user) return respondJson(res, 401, { ok: false, error: 'Please log in first.' });
+      const body = await readJsonBody(req);
+      const frame = FRAME_CATALOG.find((f) => f.id === String(body.frameId || '').trim());
+      if (!frame) return respondJson(res, 400, { ok: false, error: 'Unknown frame.' });
+      const result = authStore.buyFrame(user.id, frame);
+      if (!result.ok) return respondJson(res, result.status, { ok: false, error: result.error });
+      const wsEntry = clients.get(user.id);
+      if (wsEntry) {
+        wsEntry.profile.equippedFrame = result.user.equippedFrame;
+        wsEntry.profile.isVip = result.user.isVip;
+        roomManager.updateProfile(user.id, wsEntry.profile);
+        sendJson(wsEntry.ws, { type: 'wallet_update', user: result.user });
+      }
+      respondJson(res, 200, { ok: true, user: result.user });
+    } catch (err) {
+      respondJson(res, 400, { ok: false, error: err.message || 'Invalid request.' });
+    }
+    return;
+  }
+
+  if (pathname === '/api/shop/equip-frame' && req.method === 'POST') {
+    try {
+      const token = getBearerToken(req);
+      const user = authStore.getUserByToken(token);
+      if (!user) return respondJson(res, 401, { ok: false, error: 'Please log in first.' });
+      const body = await readJsonBody(req);
+      const result = authStore.equipFrame(user.id, body.frameId);
+      if (!result.ok) return respondJson(res, result.status, { ok: false, error: result.error });
+      const wsEntry = clients.get(user.id);
+      if (wsEntry) {
+        wsEntry.profile.equippedFrame = result.user.equippedFrame;
+        roomManager.updateProfile(user.id, wsEntry.profile);
+        sendJson(wsEntry.ws, { type: 'wallet_update', user: result.user });
+      }
+      respondJson(res, 200, { ok: true, user: result.user });
+    } catch (err) {
+      respondJson(res, 400, { ok: false, error: err.message || 'Invalid request.' });
+    }
+    return;
+  }
+
+  if (pathname === '/api/friends' && req.method === 'GET') {
+    const token = getBearerToken(req);
+    const user = authStore.getUserByToken(token);
+    if (!user) return respondJson(res, 401, { ok: false, error: 'Please log in first.' });
+    const friends = getFriendsForUser(user.id);
+    respondJson(res, 200, { ok: true, friends });
+    return;
+  }
+
+  if (pathname === '/api/friends/add' && req.method === 'POST') {
+    try {
+      const token = getBearerToken(req);
+      const user = authStore.getUserByToken(token);
+      if (!user) return respondJson(res, 401, { ok: false, error: 'Please log in first.' });
+      const body = await readJsonBody(req);
+      const result = authStore.addFriend(user.id, body.username);
+      if (!result.ok) return respondJson(res, result.status, { ok: false, error: result.error });
+      pushFriendsList(user.id);
+      if (result.friend?.id) pushFriendsList(result.friend.id);
+      const wsEntry = clients.get(user.id);
+      if (wsEntry) sendJson(wsEntry.ws, { type: 'wallet_update', user: result.user });
+      respondJson(res, 200, {
+        ok: true,
+        friend: result.friend,
+        user: result.user,
+        friends: getFriendsForUser(user.id),
+      });
+    } catch (err) {
+      respondJson(res, 400, { ok: false, error: err.message || 'Invalid request.' });
+    }
+    return;
+  }
+
+  if (pathname === '/api/friends/remove' && req.method === 'POST') {
+    try {
+      const token = getBearerToken(req);
+      const user = authStore.getUserByToken(token);
+      if (!user) return respondJson(res, 401, { ok: false, error: 'Please log in first.' });
+      const body = await readJsonBody(req);
+      const friendId = String(body.friendId || '').trim();
+      const result = authStore.removeFriend(user.id, friendId);
+      if (!result.ok) return respondJson(res, result.status, { ok: false, error: result.error });
+      pushFriendsList(user.id);
+      if (friendId) pushFriendsList(friendId);
+      const wsEntry = clients.get(user.id);
+      if (wsEntry) sendJson(wsEntry.ws, { type: 'wallet_update', user: result.user });
+      respondJson(res, 200, {
+        ok: true,
+        user: result.user,
+        friends: getFriendsForUser(user.id),
+      });
+    } catch (err) {
+      respondJson(res, 400, { ok: false, error: err.message || 'Invalid request.' });
+    }
     return;
   }
 
@@ -399,7 +531,7 @@ wss.on('connection', (ws) => {
 
   const entry = {
     ws,
-    profile: { name: 'Player', avatarId: 0 },
+    profile: { name: 'Player', avatarId: 0, equippedFrame: 'none', isVip: false },
     isAlive: true,
   };
   clients.set(clientId, entry);
@@ -439,6 +571,8 @@ wss.on('connection', (ws) => {
           entry.profile = {
             name: authedUser.name,
             avatarId: authedUser.avatarId,
+            equippedFrame: authedUser.equippedFrame || 'none',
+            isVip: Boolean(authedUser.isVip),
           };
         } else {
           if (msg.clientId && typeof msg.clientId === 'string' && msg.clientId.length <= 80) {
@@ -451,6 +585,8 @@ wss.on('connection', (ws) => {
           entry.profile = {
             name: msg.name || entry.profile.name,
             avatarId: msg.avatarId ?? entry.profile.avatarId,
+            equippedFrame: entry.profile.equippedFrame || 'none',
+            isVip: Boolean(entry.profile.isVip),
           };
         }
         registered = true;
@@ -475,6 +611,7 @@ wss.on('connection', (ws) => {
 
       case 'update_profile': {
         entry.profile = {
+          ...entry.profile,
           name: msg.name || entry.profile.name,
           avatarId: msg.avatarId ?? entry.profile.avatarId,
         };
@@ -492,8 +629,12 @@ wss.on('connection', (ws) => {
       }
 
       case 'create_room': {
-        const profile = msg.profile || entry.profile;
-        entry.profile = { ...entry.profile, ...profile };
+        const profile = msg.profile || {};
+        entry.profile = {
+          ...entry.profile,
+          ...(profile.name ? { name: profile.name } : {}),
+          ...(profile.avatarId !== undefined ? { avatarId: profile.avatarId } : {}),
+        };
         const result = roomManager.createRoom(clientId, entry.profile, {
           isPublic: msg.isPublic !== false,
           title: msg.title,
@@ -505,8 +646,12 @@ wss.on('connection', (ws) => {
       }
 
       case 'join_room': {
-        const profile = msg.profile || entry.profile;
-        entry.profile = { ...entry.profile, ...profile };
+        const profile = msg.profile || {};
+        entry.profile = {
+          ...entry.profile,
+          ...(profile.name ? { name: profile.name } : {}),
+          ...(profile.avatarId !== undefined ? { avatarId: profile.avatarId } : {}),
+        };
         const result = roomManager.joinRoom(clientId, entry.profile, msg.code);
         if (!result.ok) sendJson(ws, { type: 'error', message: result.error });
         else sendJson(ws, { type: 'room_joined', room: result.room });
@@ -514,8 +659,12 @@ wss.on('connection', (ws) => {
       }
 
       case 'quick_match': {
-        const profile = msg.profile || entry.profile;
-        entry.profile = { ...entry.profile, ...profile };
+        const profile = msg.profile || {};
+        entry.profile = {
+          ...entry.profile,
+          ...(profile.name ? { name: profile.name } : {}),
+          ...(profile.avatarId !== undefined ? { avatarId: profile.avatarId } : {}),
+        };
         const result = roomManager.quickMatch(clientId, entry.profile, {
           gameType: msg.gameType,
         });
@@ -725,8 +874,165 @@ wss.on('connection', (ws) => {
         break;
       }
 
+      case 'leaderboard': {
+        const sortBy = String(msg.by || 'wins');
+        const limit = Number(msg.limit || 20);
+        sendJson(ws, {
+          type: 'leaderboard',
+          sortBy,
+          leaderboard: authStore.getLeaderboard(limit, sortBy),
+        });
+        break;
+      }
+
+      case 'buy_frame': {
+        if (!entry.userId) {
+          sendJson(ws, { type: 'error', message: 'Please log in to unlock frames.' });
+          break;
+        }
+        const frame = FRAME_CATALOG.find((f) => f.id === String(msg.frameId || '').trim());
+        if (!frame) {
+          sendJson(ws, { type: 'error', message: 'Unknown frame.' });
+          break;
+        }
+        const res = authStore.buyFrame(entry.userId, frame);
+        if (!res.ok) {
+          sendJson(ws, { type: 'error', message: res.error });
+          break;
+        }
+        entry.profile.equippedFrame = res.user.equippedFrame;
+        entry.profile.isVip = res.user.isVip;
+        roomManager.updateProfile(clientId, entry.profile);
+        sendJson(ws, { type: 'wallet_update', user: res.user, frameUnlocked: frame.id });
+        break;
+      }
+
+      case 'equip_frame': {
+        if (!entry.userId) {
+          sendJson(ws, { type: 'error', message: 'Please log in to equip frames.' });
+          break;
+        }
+        const res = authStore.equipFrame(entry.userId, msg.frameId);
+        if (!res.ok) {
+          sendJson(ws, { type: 'error', message: res.error });
+          break;
+        }
+        entry.profile.equippedFrame = res.user.equippedFrame;
+        roomManager.updateProfile(clientId, entry.profile);
+        sendJson(ws, { type: 'wallet_update', user: res.user });
+        break;
+      }
+
+      case 'list_friends': {
+        if (!entry.userId) {
+          sendJson(ws, { type: 'friends_list', friends: [] });
+          break;
+        }
+        sendJson(ws, {
+          type: 'friends_list',
+          friends: getFriendsForUser(entry.userId),
+        });
+        break;
+      }
+
+      case 'add_friend': {
+        if (!entry.userId) {
+          sendJson(ws, { type: 'error', message: 'Please log in to add friends.' });
+          break;
+        }
+        const res = authStore.addFriend(entry.userId, msg.username);
+        if (!res.ok) {
+          sendJson(ws, { type: 'error', message: res.error });
+          break;
+        }
+        pushFriendsList(entry.userId);
+        if (res.friend?.id) pushFriendsList(res.friend.id);
+        sendJson(ws, { type: 'wallet_update', user: res.user });
+        break;
+      }
+
+      case 'remove_friend': {
+        if (!entry.userId) {
+          sendJson(ws, { type: 'error', message: 'Please log in to manage friends.' });
+          break;
+        }
+        const friendId = String(msg.friendId || '').trim();
+        const res = authStore.removeFriend(entry.userId, friendId);
+        if (!res.ok) {
+          sendJson(ws, { type: 'error', message: res.error });
+          break;
+        }
+        pushFriendsList(entry.userId);
+        if (friendId) pushFriendsList(friendId);
+        sendJson(ws, { type: 'wallet_update', user: res.user });
+        break;
+      }
+
+      case 'invite_friend': {
+        if (!entry.userId) {
+          sendJson(ws, { type: 'error', message: 'Please log in to invite friends.' });
+          break;
+        }
+        const friendId = String(msg.friendId || '').trim();
+        const info = roomManager.getUserRoomInfo(clientId);
+        if (!info) {
+          sendJson(ws, { type: 'error', message: 'Join or create a room first to invite friends.' });
+          break;
+        }
+        const target = clients.get(friendId);
+        if (!target) {
+          sendJson(ws, { type: 'error', message: 'Your friend is currently offline.' });
+          break;
+        }
+        sendJson(target.ws, {
+          type: 'room_invite',
+          invite: {
+            fromId: clientId,
+            fromName: entry.profile.name,
+            fromAvatarId: entry.profile.avatarId,
+            fromFrame: entry.profile.equippedFrame || 'none',
+            fromVip: Boolean(entry.profile.isVip),
+            roomCode: info.code,
+            gameType: info.gameType,
+            timestamp: Date.now(),
+          },
+        });
+        sendJson(ws, { type: 'invite_sent', friendId, roomCode: info.code });
+        break;
+      }
+
+      case 'speaking': {
+        const room = roomManager.getRoomByClient ? roomManager.getRoomByClient(clientId) : roomManager._getRoomByClient(clientId);
+        if (!room) break;
+        const speaking = Boolean(msg.speaking);
+        const memberIds = [
+          ...room.players.map((p) => p.id),
+          ...room.spectators.map((s) => s.id),
+        ];
+        for (const id of memberIds) {
+          const target = clients.get(id);
+          if (target) {
+            sendJson(target.ws, { type: 'speaking', from: clientId, speaking });
+          }
+        }
+        break;
+      }
+
+      case 'connect4_drop': {
+        const result = roomManager.dropConnect4(clientId, Number(msg.col));
+        if (!result.ok) sendJson(ws, { type: 'error', message: result.error });
+        break;
+      }
+
+      case 'scramble_guess': {
+        const result = roomManager.submitScrambleGuess(clientId, msg.guess);
+        if (!result.ok) sendJson(ws, { type: 'error', message: result.error });
+        else if (!result.correct) sendJson(ws, { type: 'scramble_wrong', guess: String(msg.guess || '').trim() });
+        break;
+      }
+
       case 'ping': {
-        sendJson(ws, { type: 'pong', ts: Date.now() });
+        sendJson(ws, { type: 'pong', clientTs: msg.ts, ts: Date.now() });
         break;
       }
 

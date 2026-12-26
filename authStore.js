@@ -86,6 +86,13 @@ class AuthStore {
       wins: user.wins,
       streak: user.streak,
       giftsReceived: user.giftsReceived || 0,
+      giftCounts: user.giftCounts ? { ...user.giftCounts } : {},
+      ownedFrames: Array.isArray(user.ownedFrames) && user.ownedFrames.length > 0
+        ? [...user.ownedFrames]
+        : ['none'],
+      equippedFrame: user.equippedFrame || 'none',
+      isVip: Boolean(user.isVip),
+      friendsCount: Array.isArray(user.friends) ? user.friends.length : 0,
       lastDailyClaimAt: user.lastDailyClaimAt || 0,
       createdAt: user.createdAt,
     };
@@ -306,7 +313,12 @@ class AuthStore {
     if (recipient) {
       recipient.coins += coins;
       recipient.giftsReceived = (recipient.giftsReceived || 0) + 1;
-      this._appendTx(recipient, { type: 'gift_received', amount: coins, ref: `${giftId}:${fromUserId}` });
+      if (!recipient.giftCounts || typeof recipient.giftCounts !== 'object') {
+        recipient.giftCounts = {};
+      }
+      const gKey = giftId || 'gift';
+      recipient.giftCounts[gKey] = (recipient.giftCounts[gKey] || 0) + 1;
+      this._appendTx(recipient, { type: 'gift_received', amount: coins, ref: `${gKey}:${fromUserId}` });
     }
     this._save();
     return {
@@ -318,18 +330,142 @@ class AuthStore {
     };
   }
 
-  getLeaderboard(limit = 20) {
+  buyFrame(userId, frame) {
+    const user = this.users.find((u) => u.id === userId);
+    if (!user) return { ok: false, status: 404, error: 'Account not found.' };
+    if (!frame || !frame.id) return { ok: false, status: 400, error: 'Unknown frame.' };
+
+    if (!Array.isArray(user.ownedFrames)) user.ownedFrames = ['none'];
+    if (user.ownedFrames.includes(frame.id)) {
+      user.equippedFrame = frame.id;
+      if (frame.grantsVip) user.isVip = true;
+      this._save();
+      return { ok: true, status: 200, alreadyOwned: true, user: this.toPublicUser(user) };
+    }
+
+    const cost = Math.max(0, Math.floor(Number(frame.cost) || 0));
+    if (user.coins < cost) {
+      return {
+        ok: false,
+        status: 400,
+        error: `Not enough coins! Need ${cost} coins (you have ${user.coins}).`,
+      };
+    }
+
+    user.coins -= cost;
+    user.ownedFrames.push(frame.id);
+    user.equippedFrame = frame.id;
+    if (frame.grantsVip) user.isVip = true;
+    this._appendTx(user, { type: 'frame_buy', amount: -cost, ref: frame.id });
+    this._save();
+    return { ok: true, status: 200, user: this.toPublicUser(user) };
+  }
+
+  equipFrame(userId, frameId) {
+    const user = this.users.find((u) => u.id === userId);
+    if (!user) return { ok: false, status: 404, error: 'Account not found.' };
+    const id = String(frameId || 'none').trim();
+    const owned = Array.isArray(user.ownedFrames) ? user.ownedFrames : ['none'];
+    if (id !== 'none' && !owned.includes(id)) {
+      return { ok: false, status: 400, error: 'Unlock this frame in the Shop first.' };
+    }
+    user.equippedFrame = id;
+    this._save();
+    return { ok: true, status: 200, user: this.toPublicUser(user) };
+  }
+
+  addFriend(userId, targetUsername) {
+    const user = this.users.find((u) => u.id === userId);
+    if (!user) return { ok: false, status: 404, error: 'Account not found.' };
+    const clean = String(targetUsername || '').trim().toLowerCase();
+    if (!clean) return { ok: false, status: 400, error: 'Enter a friend username.' };
+
+    const target = this.users.find(
+      (u) => u.nameLower === clean || u.emailLower === clean
+    );
+    if (!target) {
+      return { ok: false, status: 404, error: `Player "${targetUsername}" not found.` };
+    }
+    if (target.id === user.id) {
+      return { ok: false, status: 400, error: 'You cannot add yourself as a friend.' };
+    }
+
+    if (!Array.isArray(user.friends)) user.friends = [];
+    if (user.friends.includes(target.id)) {
+      return { ok: false, status: 409, error: `${target.name} is already in your friends list.` };
+    }
+    user.friends.push(target.id);
+    // Mutual add so both players see each other smoothly
+    if (!Array.isArray(target.friends)) target.friends = [];
+    if (!target.friends.includes(user.id)) target.friends.push(user.id);
+
+    this._save();
+    return { ok: true, status: 200, friend: this.toPublicUser(target), user: this.toPublicUser(user) };
+  }
+
+  removeFriend(userId, friendId) {
+    const user = this.users.find((u) => u.id === userId);
+    if (!user) return { ok: false, status: 404, error: 'Account not found.' };
+    if (!Array.isArray(user.friends)) user.friends = [];
+    user.friends = user.friends.filter((id) => id !== friendId);
+    const target = this.users.find((u) => u.id === friendId);
+    if (target && Array.isArray(target.friends)) {
+      target.friends = target.friends.filter((id) => id !== userId);
+    }
+    this._save();
+    return { ok: true, status: 200, user: this.toPublicUser(user) };
+  }
+
+  getFriendsList(userId, statusLookup = () => ({ status: 'offline', roomCode: null, roomGameType: null })) {
+    const user = this.users.find((u) => u.id === userId);
+    if (!user) return [];
+    const ids = Array.isArray(user.friends) ? user.friends : [];
+    const list = [];
+    for (const fid of ids) {
+      const f = this.users.find((u) => u.id === fid);
+      if (!f) continue;
+      const presence = statusLookup(fid) || { status: 'offline', roomCode: null, roomGameType: null };
+      list.push({
+        id: f.id,
+        name: f.name,
+        avatarId: f.avatarId,
+        equippedFrame: f.equippedFrame || 'none',
+        isVip: Boolean(f.isVip),
+        wins: f.wins,
+        giftsReceived: f.giftsReceived || 0,
+        status: presence.status,
+        roomCode: presence.roomCode,
+        roomGameType: presence.roomGameType,
+      });
+    }
+    const rank = { in_room: 0, online: 1, offline: 2 };
+    return list.sort((a, b) => (rank[a.status] - rank[b.status]) || a.name.localeCompare(b.name));
+  }
+
+  getLeaderboard(limit = 20, sortBy = 'wins') {
     const max = Math.max(1, Math.min(100, Number(limit) || 20));
+    const mode = ['wins', 'coins', 'gifts'].includes(sortBy) ? sortBy : 'wins';
     return [...this.users]
-      .sort((a, b) => (b.wins - a.wins) || (b.coins - a.coins) || (a.createdAt - b.createdAt))
+      .sort((a, b) => {
+        if (mode === 'coins') {
+          return (b.coins - a.coins) || (b.wins - a.wins) || (a.createdAt - b.createdAt);
+        }
+        if (mode === 'gifts') {
+          return ((b.giftsReceived || 0) - (a.giftsReceived || 0)) || (b.wins - a.wins) || (a.createdAt - b.createdAt);
+        }
+        return (b.wins - a.wins) || (b.coins - a.coins) || (a.createdAt - b.createdAt);
+      })
       .slice(0, max)
       .map((u, idx) => ({
         rank: idx + 1,
         id: u.id,
         name: u.name,
         avatarId: u.avatarId,
+        equippedFrame: u.equippedFrame || 'none',
+        isVip: Boolean(u.isVip),
         wins: u.wins,
         coins: u.coins,
+        giftsReceived: u.giftsReceived || 0,
         streak: u.streak,
       }));
   }

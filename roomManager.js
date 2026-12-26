@@ -4,6 +4,8 @@ const {
   DRAW_WORDS,
   maskWord,
   pickRandomQuizSet,
+  pickRandomScrambleSet,
+  checkConnect4Winner,
   rpsWinner,
 } = require('./gameData');
 
@@ -24,6 +26,8 @@ const DRAW_DURATION_MS = 60000;
 const RPS_ROUND_DURATION_MS = 15000;
 const QUIZ_QUESTION_MS = 15000;
 const QUIZ_REVEAL_MS = 1800;
+const SCRAMBLE_DURATION_MS = 20000;
+const SCRAMBLE_REVEAL_MS = 1600;
 const CANDY_DURATION_MS = 120000; // 2-minute battle
 const RECONNECT_GRACE_MS = 30000;
 const MAX_CHAT_HISTORY = 50;
@@ -73,6 +77,8 @@ class RoomManager {
     this.rpsRoundDurationMs = options.rpsRoundDurationMs ?? RPS_ROUND_DURATION_MS;
     this.quizQuestionMs = options.quizQuestionMs ?? QUIZ_QUESTION_MS;
     this.quizRevealMs = options.quizRevealMs ?? QUIZ_REVEAL_MS;
+    this.scrambleDurationMs = options.scrambleDurationMs ?? SCRAMBLE_DURATION_MS;
+    this.scrambleRevealMs = options.scrambleRevealMs ?? SCRAMBLE_REVEAL_MS;
     this.candyDurationMs = options.candyDurationMs ?? CANDY_DURATION_MS;
     this.reconnectGraceMs = options.reconnectGraceMs ?? RECONNECT_GRACE_MS;
     this.onBroadcast = options.onBroadcast ?? (() => {});
@@ -127,6 +133,8 @@ class RoomManager {
       rpsState: null,
       quizState: null,
       candyState: null,
+      connect4State: null,
+      scrambleState: null,
       rematchVotes: new Set(),
       createdAt: Date.now(),
       updatedAt: Date.now(),
@@ -377,8 +385,197 @@ class RoomManager {
       this._schedulePhaseTimer(room, this.candyDurationMs, () => {
         this._finishCandyMatch(room);
       });
+    } else if (room.gameType === 'connect4') {
+      const firstTurn = room.round % 2 === 1 ? 'X' : 'O';
+      room.connect4State = {
+        board: Array(42).fill(null), // 6 rows x 7 cols
+        turn: firstTurn,
+        winner: null,
+        winLine: null,
+        lastMoveIndex: null,
+        turnEndsAt: this.turnDurationMs > 0 ? Date.now() + this.turnDurationMs : null,
+        durationMs: this.turnDurationMs,
+      };
+      this._pushChat(room, this._sysMessage(`Connect 4 started! ${firstTurn} drops first.`));
+      this._scheduleConnect4Timer(room);
+    } else if (room.gameType === 'word_scramble') {
+      const words = pickRandomScrambleSet(5);
+      const scores = {};
+      for (const p of room.players) scores[p.id] = 0;
+      room.scrambleState = {
+        words,
+        index: 0,
+        scores,
+        revealed: false,
+        solvedById: null,
+        solvedByName: null,
+        endsAt: this.scrambleDurationMs > 0 ? Date.now() + this.scrambleDurationMs : null,
+        durationMs: this.scrambleDurationMs,
+        winnerId: null,
+      };
+      this._pushChat(room, this._sysMessage('Word Scramble! 5 words — first to unscramble gets +2 pts!'));
+      this._scheduleScrambleTimer(room);
     }
 
+    room.updatedAt = Date.now();
+    this._emitRoom(room);
+  }
+
+  // --- Connect 4 (7x6) ---
+  dropConnect4(clientId, col) {
+    const { room, player } = this._getPlayerContext(clientId);
+    if (!room || !player) return { ok: false, error: 'Not a seated player.' };
+    if (room.gameType !== 'connect4' || room.phase !== 'playing' || !room.connect4State) {
+      return { ok: false, error: 'Not in an active Connect 4 match.' };
+    }
+    const c = Number(col);
+    if (!Number.isInteger(c) || c < 0 || c > 6) return { ok: false, error: 'Invalid column.' };
+    if (room.connect4State.turn !== player.symbol) return { ok: false, error: 'Wait for your turn!' };
+
+    let targetRow = -1;
+    for (let r = 5; r >= 0; r--) {
+      if (room.connect4State.board[r * 7 + c] === null) {
+        targetRow = r;
+        break;
+      }
+    }
+    if (targetRow === -1) return { ok: false, error: 'Column is full!' };
+
+    return this._applyConnect4Move(room, player, targetRow * 7 + c);
+  }
+
+  _applyConnect4Move(room, player, idx) {
+    const cs = room.connect4State;
+    cs.board[idx] = player.symbol;
+    cs.lastMoveIndex = idx;
+
+    const { winner, winLine } = checkConnect4Winner(cs.board);
+    if (winner) {
+      this._clearTimers(room.code);
+      room.phase = 'finished';
+      cs.winner = winner;
+      cs.winLine = winLine;
+      cs.turnEndsAt = null;
+      if (winner === 'DRAW') {
+        this._pushChat(room, this._sysMessage('Connect 4 ended in a draw!'));
+      } else {
+        const w = room.players.find((p) => p.symbol === winner);
+        const l = room.players.find((p) => p.symbol !== winner);
+        this._awardWinner(room, w, l, `${w?.name || winner} connected 4! +50 coins`);
+      }
+    } else {
+      cs.turn = cs.turn === 'X' ? 'O' : 'X';
+      cs.turnEndsAt = this.turnDurationMs > 0 ? Date.now() + this.turnDurationMs : null;
+      this._scheduleConnect4Timer(room);
+    }
+
+    room.updatedAt = Date.now();
+    this._emitRoom(room);
+    return { ok: true, room: this.serializeRoom(room, player.id) };
+  }
+
+  _scheduleConnect4Timer(room) {
+    this._schedulePhaseTimer(room, this.turnDurationMs, () => {
+      if (room.phase !== 'playing' || !room.connect4State) return;
+      const cs = room.connect4State;
+      const validCols = [];
+      for (let c = 0; c < 7; c++) {
+        if (cs.board[c] === null) validCols.push(c);
+      }
+      const active = room.players.find((p) => p.symbol === cs.turn);
+      if (!active || validCols.length === 0) return;
+      const col = validCols[crypto.randomInt(0, validCols.length)];
+      let row = 5;
+      for (let r = 5; r >= 0; r--) {
+        if (cs.board[r * 7 + col] === null) {
+          row = r;
+          break;
+        }
+      }
+      this._pushChat(room, this._sysMessage(`Time up! Auto-dropped for ${active.name}.`));
+      this._applyConnect4Move(room, active, row * 7 + col);
+    });
+  }
+
+  // --- Word Scramble ---
+  submitScrambleGuess(clientId, rawGuess) {
+    const { room, player } = this._getPlayerContext(clientId);
+    if (!room || !player) return { ok: false, error: 'Not a seated player.' };
+    if (room.gameType !== 'word_scramble' || room.phase !== 'playing' || !room.scrambleState) {
+      return { ok: false, error: 'Not in an active Word Scramble round.' };
+    }
+    const ss = room.scrambleState;
+    if (ss.revealed) return { ok: false, error: 'Word already revealed.' };
+
+    const clean = String(rawGuess || '').trim().toLowerCase();
+    if (!clean) return { ok: false, error: 'Enter a word guess.' };
+    const current = ss.words[ss.index];
+    if (!current) return { ok: false, error: 'No active word.' };
+
+    if (clean === current.word.toLowerCase()) {
+      ss.scores[player.id] = (ss.scores[player.id] || 0) + 2;
+      ss.solvedById = player.id;
+      ss.solvedByName = player.name;
+      this._pushChat(room, this._sysMessage(`⚡ ${player.name} solved "${current.word.toUpperCase()}"! +2 pts`));
+      this._revealScrambleWord(room);
+      return { ok: true, correct: true };
+    }
+    return { ok: true, correct: false };
+  }
+
+  _revealScrambleWord(room) {
+    this._clearTimers(room.code);
+    const ss = room.scrambleState;
+    if (!ss) return;
+    ss.revealed = true;
+    ss.endsAt = null;
+    room.updatedAt = Date.now();
+    this._emitRoom(room);
+
+    this._schedulePhaseTimer(room, this.scrambleRevealMs, () => {
+      if (!room.scrambleState || room.phase !== 'playing') return;
+      if (ss.index + 1 >= ss.words.length) {
+        this._finishScramble(room);
+      } else {
+        ss.index += 1;
+        ss.revealed = false;
+        ss.solvedById = null;
+        ss.solvedByName = null;
+        ss.endsAt = this.scrambleDurationMs > 0 ? Date.now() + this.scrambleDurationMs : null;
+        this._scheduleScrambleTimer(room);
+        room.updatedAt = Date.now();
+        this._emitRoom(room);
+      }
+    });
+  }
+
+  _scheduleScrambleTimer(room) {
+    this._schedulePhaseTimer(room, this.scrambleDurationMs, () => {
+      if (room.phase !== 'playing' || !room.scrambleState || room.scrambleState.revealed) return;
+      const w = room.scrambleState.words[room.scrambleState.index];
+      if (w) this._pushChat(room, this._sysMessage(`Time up! The word was "${w.word.toUpperCase()}".`));
+      this._revealScrambleWord(room);
+    });
+  }
+
+  _finishScramble(room) {
+    const ss = room.scrambleState;
+    if (!ss || room.players.length < 2) return;
+    room.phase = 'finished';
+    ss.endsAt = null;
+    const [p1, p2] = room.players;
+    const s1 = ss.scores[p1.id] || 0;
+    const s2 = ss.scores[p2.id] || 0;
+    if (s1 > s2) {
+      ss.winnerId = p1.id;
+      this._awardWinner(room, p1, p2, `${p1.name} won Word Scramble (${s1}-${s2})! +50 coins`);
+    } else if (s2 > s1) {
+      ss.winnerId = p2.id;
+      this._awardWinner(room, p2, p1, `${p2.name} won Word Scramble (${s2}-${s1})! +50 coins`);
+    } else {
+      ss.winnerId = 'DRAW';
+      this._pushChat(room, this._sysMessage(`Word Scramble tie (${s1}-${s2})!`));
+    }
     room.updatedAt = Date.now();
     this._emitRoom(room);
   }
@@ -728,6 +925,20 @@ class RoomManager {
       }
     }
 
+    // Auto-check Word Scramble guess sent in chat!
+    if (
+      room.gameType === 'word_scramble' &&
+      room.phase === 'playing' &&
+      room.scrambleState &&
+      !room.scrambleState.revealed &&
+      !sender.isSpectator
+    ) {
+      const check = this.submitScrambleGuess(clientId, text);
+      if (check.ok && check.correct) {
+        return { ok: true, guessed: true };
+      }
+    }
+
     const message = {
       id: crypto.randomUUID(),
       type: 'chat',
@@ -814,6 +1025,14 @@ class RoomManager {
     return Boolean(codeA && codeA === codeB);
   }
 
+  getUserRoomInfo(clientId) {
+    const code = this.clientToRoom.get(clientId);
+    if (!code) return null;
+    const room = this.rooms.get(code);
+    if (!room) return null;
+    return { code: room.code, gameType: room.gameType, phase: room.phase };
+  }
+
   updateProfile(clientId, profile) {
     const room = this._getRoomByClient(clientId);
     if (!room) return { ok: true };
@@ -822,6 +1041,8 @@ class RoomManager {
 
     if (profile?.name) member.name = sanitizeName(profile.name);
     if (profile?.avatarId !== undefined) member.avatarId = sanitizeAvatar(profile.avatarId);
+    if (profile?.equippedFrame !== undefined) member.equippedFrame = String(profile.equippedFrame || 'none');
+    if (profile?.isVip !== undefined) member.isVip = Boolean(profile.isVip);
     room.updatedAt = Date.now();
     this._emitRoom(room);
     return { ok: true };
@@ -1012,6 +1233,41 @@ class RoomManager {
       };
     }
 
+    let connect4State = null;
+    if (room.connect4State) {
+      connect4State = {
+        board: [...room.connect4State.board],
+        turn: room.connect4State.turn,
+        winner: room.connect4State.winner,
+        winLine: room.connect4State.winLine ? [...room.connect4State.winLine] : null,
+        lastMoveIndex: room.connect4State.lastMoveIndex,
+        turnEndsAt: room.connect4State.turnEndsAt,
+        durationMs: room.connect4State.durationMs,
+      };
+    }
+
+    let scrambleState = null;
+    if (room.scrambleState) {
+      const w = room.scrambleState.words[room.scrambleState.index];
+      scrambleState = {
+        index: room.scrambleState.index,
+        total: room.scrambleState.words.length,
+        scrambled: w ? w.scrambled : '',
+        category: w ? w.category : 'Word',
+        wordLength: w ? w.word.length : 0,
+        answer: (room.scrambleState.revealed || room.phase === 'finished') && w
+          ? w.word.toUpperCase()
+          : null,
+        scores: { ...room.scrambleState.scores },
+        revealed: room.scrambleState.revealed,
+        solvedById: room.scrambleState.solvedById,
+        solvedByName: room.scrambleState.solvedByName,
+        endsAt: room.scrambleState.endsAt,
+        durationMs: room.scrambleState.durationMs,
+        winnerId: room.scrambleState.winnerId,
+      };
+    }
+
     return {
       code: room.code,
       title: room.title,
@@ -1037,6 +1293,8 @@ class RoomManager {
       rpsState,
       quizState,
       candyState,
+      connect4State,
+      scrambleState,
       rematchVotes: Array.from(room.rematchVotes),
     };
   }
@@ -1172,6 +1430,8 @@ class RoomManager {
       case 'rps': return 'Rock Paper Scissors';
       case 'quiz': return 'Trivia Race';
       case 'candy_match': return 'Candy Match (2-Min)';
+      case 'connect4': return 'Connect 4';
+      case 'word_scramble': return 'Word Scramble';
       default: return 'Tic-Tac-Toe';
     }
   }
@@ -1194,6 +1454,8 @@ class RoomManager {
       id: clientId,
       name: sanitizeName(profile?.name),
       avatarId: sanitizeAvatar(profile?.avatarId),
+      equippedFrame: String(profile?.equippedFrame || 'none'),
+      isVip: Boolean(profile?.isVip),
       symbol: flags.symbol,
       isHost: flags.isHost,
       isSpectator: flags.isSpectator,
