@@ -4,7 +4,7 @@ Real-time multiplayer **party game room server** + **auth, friends, shop, giftin
 
 ## Stack & Features
 - Node.js `>=18` (zero framework bloat — only `ws` dependency)
-- **7 Live Party Games**: Tic-Tac-Toe, Draw & Guess, Rock Paper Scissors, Trivia Race, Candy Match (2-Min Battle), Connect 4 (7×6), and Word Scramble
+- **8 Live Party Games**: Tic-Tac-Toe, Draw & Guess, Rock Paper Scissors, Trivia Race, Candy Match (2-Min Battle), Connect 4 (7×6), Word Scramble, and Carrom Board (2D physics)
 - **Auth (required)**: `scrypt` password hashing with per-user random salt + SHA-256 hashed session tokens stored atomically in `DATA_FILE` (`./data/users.json`)
 - **Friends & Direct Invites**: Mutual add/remove by username, live `in_room` / `online` / `offline` presence, real-time room invite push
 - **Shop, Avatar Frames & VIP**: Coin Store packs (Test/Demo Mode), 24h daily bonus, 6 gifts with per-gift tracking (`giftCounts`), 7 avatar frames including **VIP Gold** (`isVip: true`)
@@ -122,7 +122,7 @@ This folder includes `render.yaml`:
 | `POST` | `/api/auth/profile` | Bearer | Update `name` / `avatarId` |
 | `POST` | `/api/auth/logout` | Bearer | Revoke session token |
 
-WebSocket endpoint: **`/ws`** (supports `hello`, `create_room`, `join_room`, `quick_match`, `move`, `draw_*`, `rps_pick`, `quiz_answer`, `candy_score`, `connect4_drop`, `scramble_guess`, `send_gift`, `buy_coins`, `buy_frame`, `equip_frame`, `list_friends`, `add_friend`, `remove_friend`, `invite_friend`, `leaderboard`, `speaking`, `voice_signal`, `ping`).
+WebSocket endpoint: **`/ws`** (supports `hello`, `create_room`, `join_room`, `quick_match`, `move`, `draw_*`, `rps_pick`, `quiz_answer`, `candy_score`, `connect4_drop`, `scramble_guess`, `carrom_shot`, `send_gift`, `buy_coins`, `buy_frame`, `equip_frame`, `list_friends`, `add_friend`, `remove_friend`, `invite_friend`, `leaderboard`, `speaking`, `voice_signal`, `ping`).
 
 ---
 

@@ -6,6 +6,7 @@ const GAME_TYPES = [
   'candy_match',
   'connect4',
   'word_scramble',
+  'carrom',
 ];
 
 const DRAW_WORDS = [

@@ -1031,6 +1031,16 @@ wss.on('connection', (ws) => {
         break;
       }
 
+      case 'carrom_shot': {
+        const result = roomManager.shootCarrom(clientId, {
+          strikerX: msg.strikerX,
+          vx: msg.vx,
+          vy: msg.vy,
+        });
+        if (!result.ok) sendJson(ws, { type: 'error', message: result.error });
+        break;
+      }
+
       case 'ping': {
         sendJson(ws, { type: 'pong', clientTs: msg.ts, ts: Date.now() });
         break;

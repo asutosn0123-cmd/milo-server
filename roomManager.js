@@ -8,6 +8,10 @@ const {
   checkConnect4Winner,
   rpsWinner,
 } = require('./gameData');
+const {
+  createInitialCoins,
+  simulateShot,
+} = require('./carromPhysics');
 
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const WIN_LINES = [
@@ -135,6 +139,7 @@ class RoomManager {
       candyState: null,
       connect4State: null,
       scrambleState: null,
+      carromState: null,
       rematchVotes: new Set(),
       createdAt: Date.now(),
       updatedAt: Date.now(),
@@ -302,6 +307,9 @@ class RoomManager {
     room.rpsState = null;
     room.quizState = null;
     room.candyState = null;
+    room.connect4State = null;
+    room.scrambleState = null;
+    room.carromState = null;
 
     if (room.gameType === 'tic_tac_toe') {
       const firstTurn = room.round % 2 === 1 ? 'X' : 'O';
@@ -415,6 +423,28 @@ class RoomManager {
       };
       this._pushChat(room, this._sysMessage('Word Scramble! 5 words — first to unscramble gets +2 pts!'));
       this._scheduleScrambleTimer(room);
+    } else if (room.gameType === 'carrom') {
+      const firstTurn = room.round % 2 === 1 ? 'X' : 'O';
+      const carromTurnMs = 30000;
+      room.carromState = {
+        coins: createInitialCoins().map((c) => ({
+          id: c.id,
+          color: c.color,
+          x: c.x,
+          y: c.y,
+          pocketed: false,
+        })),
+        turn: firstTurn,
+        scores: { X: 0, O: 0 },
+        seq: 0,
+        lastShot: null,
+        lastSummary: 'Break the rack! Queen is worth +3 pts.',
+        winner: null,
+        turnEndsAt: this.turnDurationMs > 0 ? Date.now() + carromTurnMs : null,
+        durationMs: carromTurnMs,
+      };
+      this._pushChat(room, this._sysMessage(`Carrom Board started! ${firstTurn === 'X' ? 'White' : 'Black'} breaks first (Queen +3 pts).`));
+      this._scheduleCarromTimer(room);
     }
 
     room.updatedAt = Date.now();
@@ -494,6 +524,123 @@ class RoomManager {
       }
       this._pushChat(room, this._sysMessage(`Time up! Auto-dropped for ${active.name}.`));
       this._applyConnect4Move(room, active, row * 7 + col);
+    });
+  }
+
+  // --- Carrom Board ---
+  shootCarrom(clientId, { strikerX, vx, vy } = {}) {
+    const { room, player } = this._getPlayerContext(clientId);
+    if (!room || !player) return { ok: false, error: 'Not a seated player.' };
+    if (room.gameType !== 'carrom' || room.phase !== 'playing' || !room.carromState) {
+      return { ok: false, error: 'Not in an active Carrom game.' };
+    }
+    const cs = room.carromState;
+    if (cs.turn !== player.symbol) {
+      return { ok: false, error: 'Wait for your turn to shoot!' };
+    }
+    const speed = Math.hypot(Number(vx) || 0, Number(vy) || 0);
+    if (speed < 0.08) {
+      return { ok: false, error: 'Pull back harder to flick the striker!' };
+    }
+
+    this._clearTimers(room.code);
+    const shooter = player.symbol;
+    const other = shooter === 'X' ? 'O' : 'X';
+    const myColor = shooter === 'X' ? 'white' : 'black';
+    const oppColor = shooter === 'X' ? 'black' : 'white';
+
+    const sim = simulateShot(cs.coins, {
+      turn: shooter,
+      strikerX,
+      vx,
+      vy,
+    });
+
+    cs.coins = sim.coins;
+    cs.seq += 1;
+    cs.lastShot = {
+      seq: cs.seq,
+      by: shooter,
+      strikerX: sim.clampedShot.strikerX,
+      vx: sim.clampedShot.vx,
+      vy: sim.clampedShot.vy,
+      pocketedColors: sim.pocketedColors,
+      foul: sim.foul,
+    };
+
+    let ownPocketed = 0;
+    let oppPocketed = 0;
+    let queenPocketed = false;
+    for (const col of sim.pocketedColors) {
+      if (col === 'queen') {
+        queenPocketed = true;
+        cs.scores[shooter] += 3;
+      } else if (col === myColor) {
+        ownPocketed += 1;
+        cs.scores[shooter] += 1;
+      } else if (col === oppColor) {
+        oppPocketed += 1;
+        cs.scores[other] += 1;
+      }
+    }
+
+    if (sim.foul) {
+      cs.scores[shooter] = Math.max(0, cs.scores[shooter] - 1);
+    }
+
+    // Build crisp summary message
+    const parts = [];
+    if (queenPocketed) parts.push('👑 QUEEN +3!');
+    if (ownPocketed > 0) parts.push(`+${ownPocketed} own`);
+    if (oppPocketed > 0) parts.push(`+${oppPocketed} to rival`);
+    if (sim.foul) parts.push('FOUL! (-1)');
+    cs.lastSummary = parts.length > 0 ? `${player.name}: ${parts.join(' • ')}` : `${player.name} missed — next turn`;
+
+    const whiteLeft = cs.coins.filter((c) => c.color === 'white' && !c.pocketed).length;
+    const blackLeft = cs.coins.filter((c) => c.color === 'black' && !c.pocketed).length;
+
+    if (whiteLeft === 0 || blackLeft === 0) {
+      room.phase = 'finished';
+      cs.turnEndsAt = null;
+      let winnerSym;
+      if (cs.scores.X > cs.scores.O) winnerSym = 'X';
+      else if (cs.scores.O > cs.scores.X) winnerSym = 'O';
+      else winnerSym = whiteLeft === 0 ? 'X' : 'O';
+      cs.winner = winnerSym;
+      const winPlayer = room.players.find((p) => p.symbol === winnerSym);
+      const losePlayer = room.players.find((p) => p.symbol !== winnerSym);
+      if (winPlayer) {
+        this._awardWinner(
+          room,
+          winPlayer,
+          losePlayer || null,
+          `🎯 ${winPlayer.name} won Carrom (${cs.scores.X}-${cs.scores.O})! +50 coins`
+        );
+      }
+    } else {
+      const keepTurn = !sim.foul && (ownPocketed > 0 || queenPocketed);
+      cs.turn = keepTurn ? shooter : other;
+      cs.turnEndsAt = this.turnDurationMs > 0 ? Date.now() + cs.durationMs : null;
+      this._scheduleCarromTimer(room);
+    }
+
+    room.updatedAt = Date.now();
+    this._emitRoom(room);
+    return { ok: true, shot: cs.lastShot, winner: cs.winner };
+  }
+
+  _scheduleCarromTimer(room) {
+    if (!room.carromState || this.turnDurationMs <= 0) return;
+    this._schedulePhaseTimer(room, room.carromState.durationMs, () => {
+      if (room.phase !== 'playing' || !room.carromState) return;
+      const cs = room.carromState;
+      const active = room.players.find((p) => p.symbol === cs.turn);
+      cs.turn = cs.turn === 'X' ? 'O' : 'X';
+      cs.lastSummary = `${active?.name || 'Player'} timed out — turn passed!`;
+      cs.turnEndsAt = Date.now() + cs.durationMs;
+      this._scheduleCarromTimer(room);
+      room.updatedAt = Date.now();
+      this._emitRoom(room);
     });
   }
 
@@ -1268,6 +1415,21 @@ class RoomManager {
       };
     }
 
+    let carromState = null;
+    if (room.carromState) {
+      carromState = {
+        coins: room.carromState.coins.map((c) => ({ ...c })),
+        turn: room.carromState.turn,
+        scores: { ...room.carromState.scores },
+        seq: room.carromState.seq,
+        lastShot: room.carromState.lastShot ? { ...room.carromState.lastShot } : null,
+        lastSummary: room.carromState.lastSummary,
+        winner: room.carromState.winner,
+        turnEndsAt: room.carromState.turnEndsAt,
+        durationMs: room.carromState.durationMs,
+      };
+    }
+
     return {
       code: room.code,
       title: room.title,
@@ -1295,6 +1457,7 @@ class RoomManager {
       candyState,
       connect4State,
       scrambleState,
+      carromState,
       rematchVotes: Array.from(room.rematchVotes),
     };
   }
@@ -1432,6 +1595,7 @@ class RoomManager {
       case 'candy_match': return 'Candy Match (2-Min)';
       case 'connect4': return 'Connect 4';
       case 'word_scramble': return 'Word Scramble';
+      case 'carrom': return 'Carrom Board';
       default: return 'Tic-Tac-Toe';
     }
   }
