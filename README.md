@@ -9,7 +9,7 @@ Real-time multiplayer **party game room server** + **auth, friends, shop, giftin
 - **Friends & Direct Invites**: Mutual add/remove by username, live `in_room` / `online` / `offline` presence, real-time room invite push
 - **Shop, Avatar Frames & VIP**: Coin Store packs (Test/Demo Mode), 24h daily bonus, 6 gifts with per-gift tracking (`giftCounts`), 7 avatar frames including **VIP Gold** (`isVip: true`)
 - **Leaderboard**: Tabbed rankings by `wins`, `coins`, or `gifts`
-- **Voice Chat Signaling**: WebRTC `voice_signal` relay + animated `speaking` indicator broadcast (supports optional user-configured TURN servers on mobile)
+- **Voice Chat Signaling**: WebRTC `voice_signal` relay + animated `speaking` indicator broadcast
 - **Live Ping**: `ping` / `pong` echoes `clientTs` for RTT ms display in rooms
 - **Rate limiting**: per-IP sliding 60s window on `/api/auth/signup` and `/api/auth/login`
 
