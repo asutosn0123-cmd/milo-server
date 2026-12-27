@@ -5,6 +5,7 @@ const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
 const { RoomManager } = require('./roomManager');
 const { AuthStore } = require('./authStore');
+const { ChatStore } = require('./chatStore');
 const { GIFT_CATALOG, COIN_PACKS, FRAME_CATALOG } = require('./gameData');
 
 function loadEnvFile(filePath = path.join(__dirname, '.env')) {
@@ -32,6 +33,7 @@ const PORT = Number(process.env.PORT || 3001);
 const HOST = process.env.HOST || '0.0.0.0';
 const STATIC_DIR = process.env.STATIC_DIR || path.join(__dirname, '..', 'app', 'build', 'web');
 const DATA_FILE = process.env.DATA_FILE || path.join(__dirname, 'data', 'users.json');
+const CHAT_FILE = process.env.CHAT_FILE || path.join(path.dirname(DATA_FILE), 'chats.json');
 const CORS_ORIGIN = process.env.CORS_ORIGIN || '*';
 const TURN_DURATION_MS = Number(process.env.TURN_DURATION_MS || 20000);
 const RECONNECT_GRACE_MS = Number(process.env.RECONNECT_GRACE_MS || 30000);
@@ -40,6 +42,7 @@ const AUTH_RATE_WINDOW_MS = 60 * 1000;
 const MAX_BODY_BYTES = 64 * 1024;
 
 const authStore = new AuthStore({ dataFile: DATA_FILE });
+const chatStore = new ChatStore({ dataFile: CHAT_FILE });
 
 const authRateBuckets = new Map(); // ip -> { count, resetAt }
 
@@ -178,12 +181,22 @@ function schedulePublicRoomsBroadcast() {
   if (publicBroadcastTimer.unref) publicBroadcastTimer.unref();
 }
 
+function getUserPresence(fid) {
+  const info = roomManager.getUserRoomInfo(fid);
+  if (info) return { status: 'in_room', roomCode: info.code, roomGameType: info.gameType };
+  if (clients.has(fid)) return { status: 'online', roomCode: null, roomGameType: null };
+  return { status: 'offline', roomCode: null, roomGameType: null };
+}
+
 function getFriendsForUser(userId) {
-  return authStore.getFriendsList(userId, (fid) => {
-    const info = roomManager.getUserRoomInfo(fid);
-    if (info) return { status: 'in_room', roomCode: info.code, roomGameType: info.gameType };
-    if (clients.has(fid)) return { status: 'online', roomCode: null, roomGameType: null };
-    return { status: 'offline', roomCode: null, roomGameType: null };
+  return authStore.getFriendsList(userId, getUserPresence);
+}
+
+function getConversationsFor(userId) {
+  return chatStore.getConversationsForUser(userId, (pid) => {
+    const pub = authStore.getPublicProfileById(pid, userId, getUserPresence);
+    if (!pub) return null;
+    return pub;
   });
 }
 
@@ -379,6 +392,32 @@ const server = http.createServer(async (req, res) => {
     } catch (err) {
       respondJson(res, 400, { ok: false, error: err.message || 'Invalid request.' });
     }
+    return;
+  }
+
+  if (pathname === '/api/users/search' && req.method === 'GET') {
+    const urlObj = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+    const q = String(urlObj.searchParams.get('q') || '');
+    const limit = Number(urlObj.searchParams.get('limit') || 20);
+    const token = getBearerToken(req);
+    const viewer = token ? authStore.getUserByToken(token) : null;
+    const users = authStore.searchUsers(q, viewer?.id || null, limit, getUserPresence);
+    respondJson(res, 200, { ok: true, users });
+    return;
+  }
+
+  if (pathname.startsWith('/api/users/') && pathname.endsWith('/profile') && req.method === 'GET') {
+    const targetId = decodeURIComponent(pathname.slice('/api/users/'.length, -'/profile'.length)).trim();
+    const token = getBearerToken(req);
+    const viewer = token ? authStore.getUserByToken(token) : null;
+    const profile = authStore.getPublicProfileById(targetId, viewer?.id || null, getUserPresence);
+    if (!profile) return respondJson(res, 404, { ok: false, error: 'Player not found.' });
+    respondJson(res, 200, { ok: true, profile });
+    return;
+  }
+
+  if (pathname === '/api/chat/global' && req.method === 'GET') {
+    respondJson(res, 200, { ok: true, messages: chatStore.getGlobalHistory(60) });
     return;
   }
 
@@ -1038,6 +1077,175 @@ wss.on('connection', (ws) => {
           vy: msg.vy,
         });
         if (!result.ok) sendJson(ws, { type: 'error', message: result.error });
+        break;
+      }
+
+      case 'get_profile': {
+        const targetId = String(msg.userId || '').trim();
+        const profile = authStore.getPublicProfileById(targetId, entry.userId || clientId, getUserPresence);
+        if (!profile) {
+          sendJson(ws, { type: 'error', message: 'Player profile not found.' });
+        } else {
+          sendJson(ws, { type: 'player_profile', profile });
+        }
+        break;
+      }
+
+      case 'search_users': {
+        const users = authStore.searchUsers(
+          msg.query || '',
+          entry.userId || clientId,
+          Number(msg.limit || 20),
+          getUserPresence
+        );
+        sendJson(ws, { type: 'user_search_results', query: String(msg.query || ''), users });
+        break;
+      }
+
+      case 'add_friend_by_id': {
+        if (!entry.userId) {
+          sendJson(ws, { type: 'error', message: 'Please log in to add friends.' });
+          break;
+        }
+        const targetId = String(msg.friendId || '').trim();
+        const res = authStore.addFriendById(entry.userId, targetId);
+        if (!res.ok) {
+          sendJson(ws, { type: 'error', message: res.error });
+          break;
+        }
+        pushFriendsList(entry.userId);
+        if (targetId) pushFriendsList(targetId);
+        sendJson(ws, { type: 'wallet_update', user: res.user });
+        const updatedProfile = authStore.getPublicProfileById(targetId, entry.userId, getUserPresence);
+        if (updatedProfile) sendJson(ws, { type: 'player_profile', profile: updatedProfile });
+        sendJson(ws, { type: 'friend_added', friendName: res.friend?.name || 'Friend' });
+        break;
+      }
+
+      case 'list_global_chat': {
+        sendJson(ws, {
+          type: 'global_chat_history',
+          messages: chatStore.getGlobalHistory(60),
+        });
+        break;
+      }
+
+      case 'send_global_chat': {
+        if (!entry.userId) {
+          sendJson(ws, { type: 'error', message: 'Please log in to chat.' });
+          break;
+        }
+        const res = chatStore.addGlobalMessage({
+          senderId: entry.userId,
+          senderName: entry.profile.name,
+          avatarId: entry.profile.avatarId,
+          equippedFrame: entry.profile.equippedFrame || 'none',
+          isVip: Boolean(entry.profile.isVip),
+          text: msg.text,
+        });
+        if (!res.ok) {
+          sendJson(ws, { type: 'error', message: res.error });
+          break;
+        }
+        for (const c of clients.values()) {
+          sendJson(c.ws, { type: 'global_chat', message: res.message });
+        }
+        break;
+      }
+
+      case 'list_dms': {
+        if (!entry.userId) {
+          sendJson(ws, { type: 'dm_conversations', conversations: [] });
+          break;
+        }
+        sendJson(ws, {
+          type: 'dm_conversations',
+          conversations: getConversationsFor(entry.userId),
+        });
+        break;
+      }
+
+      case 'get_dm_history': {
+        if (!entry.userId) {
+          sendJson(ws, { type: 'error', message: 'Please log in to view messages.' });
+          break;
+        }
+        const peerId = String(msg.peerId || '').trim();
+        const messages = chatStore.getDirectHistory(entry.userId, peerId, 80);
+        sendJson(ws, { type: 'dm_history', peerId, messages });
+        const seenRes = chatStore.markThreadSeen(entry.userId, peerId);
+        if (seenRes.updated > 0) {
+          const peerEntry = clients.get(peerId);
+          if (peerEntry) {
+            sendJson(peerEntry.ws, {
+              type: 'dm_seen',
+              peerId: entry.userId,
+              seenAt: seenRes.seenAt,
+            });
+          }
+          sendJson(ws, {
+            type: 'dm_conversations',
+            conversations: getConversationsFor(entry.userId),
+          });
+        }
+        break;
+      }
+
+      case 'mark_dm_seen': {
+        if (!entry.userId) break;
+        const peerId = String(msg.peerId || '').trim();
+        if (!peerId) break;
+        const seenRes = chatStore.markThreadSeen(entry.userId, peerId);
+        if (seenRes.updated > 0) {
+          const peerEntry = clients.get(peerId);
+          if (peerEntry) {
+            sendJson(peerEntry.ws, {
+              type: 'dm_seen',
+              peerId: entry.userId,
+              seenAt: seenRes.seenAt,
+            });
+          }
+          sendJson(ws, {
+            type: 'dm_conversations',
+            conversations: getConversationsFor(entry.userId),
+          });
+        }
+        break;
+      }
+
+      case 'send_dm': {
+        if (!entry.userId) {
+          sendJson(ws, { type: 'error', message: 'Please log in to send messages.' });
+          break;
+        }
+        const toId = String(msg.toId || '').trim();
+        const res = chatStore.addDirectMessage({
+          fromId: entry.userId,
+          fromName: entry.profile.name,
+          fromAvatarId: entry.profile.avatarId,
+          fromFrame: entry.profile.equippedFrame || 'none',
+          fromVip: Boolean(entry.profile.isVip),
+          toId,
+          text: msg.text,
+        });
+        if (!res.ok) {
+          sendJson(ws, { type: 'error', message: res.error });
+          break;
+        }
+        // Echo to sender & push live to recipient
+        sendJson(ws, { type: 'dm_message', peerId: toId, message: res.message });
+        sendJson(ws, {
+          type: 'dm_conversations',
+          conversations: getConversationsFor(entry.userId),
+        });
+        const target = clients.get(toId);
+        if (target) {
+          sendJson(target.ws, { type: 'dm_message', peerId: entry.userId, message: res.message });
+          sendJson(target.ws, {
+            type: 'dm_conversations',
+            conversations: getConversationsFor(toId),
+          });
+        }
         break;
       }
 

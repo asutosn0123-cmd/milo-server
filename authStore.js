@@ -416,6 +416,57 @@ class AuthStore {
     return { ok: true, status: 200, user: this.toPublicUser(user) };
   }
 
+  addFriendById(userId, targetId) {
+    const user = this.users.find((u) => u.id === userId);
+    if (!user) return { ok: false, status: 404, error: 'Account not found.' };
+    const target = this.users.find((u) => u.id === targetId);
+    if (!target) return { ok: false, status: 404, error: 'Player not found.' };
+    if (target.id === user.id) {
+      return { ok: false, status: 400, error: 'You cannot add yourself as a friend.' };
+    }
+    if (!Array.isArray(user.friends)) user.friends = [];
+    if (user.friends.includes(target.id)) {
+      return { ok: false, status: 409, error: `${target.name} is already in your friends list.` };
+    }
+    user.friends.push(target.id);
+    if (!Array.isArray(target.friends)) target.friends = [];
+    if (!target.friends.includes(user.id)) target.friends.push(user.id);
+    this._save();
+    return { ok: true, status: 200, friend: this.toPublicUser(target), user: this.toPublicUser(user) };
+  }
+
+  searchUsers(query, viewerId = null, limit = 20, statusLookup = () => ({ status: 'offline', roomCode: null, roomGameType: null })) {
+    const q = String(query || '').trim().toLowerCase();
+    const viewer = viewerId ? this.users.find((u) => u.id === viewerId) : null;
+    const friendSet = new Set(viewer && Array.isArray(viewer.friends) ? viewer.friends : []);
+    const max = Math.max(1, Math.min(50, Number(limit) || 20));
+
+    return this.users
+      .filter((u) => {
+        if (viewerId && u.id === viewerId) return false;
+        if (!q) return true;
+        return u.nameLower.includes(q) || u.emailLower === q;
+      })
+      .sort((a, b) => (b.wins - a.wins) || a.name.localeCompare(b.name))
+      .slice(0, max)
+      .map((u) => {
+        const presence = statusLookup(u.id) || { status: 'offline', roomCode: null, roomGameType: null };
+        return {
+          id: u.id,
+          name: u.name,
+          avatarId: u.avatarId,
+          equippedFrame: u.equippedFrame || 'none',
+          isVip: Boolean(u.isVip),
+          wins: u.wins,
+          giftsReceived: u.giftsReceived || 0,
+          isFriend: friendSet.has(u.id),
+          status: presence.status,
+          roomCode: presence.roomCode,
+          roomGameType: presence.roomGameType,
+        };
+      });
+  }
+
   getFriendsList(userId, statusLookup = () => ({ status: 'offline', roomCode: null, roomGameType: null })) {
     const user = this.users.find((u) => u.id === userId);
     if (!user) return [];
@@ -468,6 +519,33 @@ class AuthStore {
         giftsReceived: u.giftsReceived || 0,
         streak: u.streak,
       }));
+  }
+
+  getPublicProfileById(targetId, viewerId = null, statusLookup = () => ({ status: 'offline', roomCode: null, roomGameType: null })) {
+    const target = this.users.find((u) => u.id === targetId);
+    if (!target) return null;
+    const viewer = viewerId ? this.users.find((u) => u.id === viewerId) : null;
+    const isFriend = Boolean(viewer && Array.isArray(viewer.friends) && viewer.friends.includes(target.id));
+    const presence = statusLookup(target.id) || { status: 'offline', roomCode: null, roomGameType: null };
+
+    return {
+      id: target.id,
+      name: target.name,
+      avatarId: target.avatarId,
+      equippedFrame: target.equippedFrame || 'none',
+      isVip: Boolean(target.isVip),
+      wins: target.wins,
+      streak: target.streak,
+      coins: target.coins,
+      giftsReceived: target.giftsReceived || 0,
+      giftCounts: target.giftCounts ? { ...target.giftCounts } : {},
+      friendsCount: Array.isArray(target.friends) ? target.friends.length : 0,
+      isFriend,
+      status: presence.status,
+      roomCode: presence.roomCode,
+      roomGameType: presence.roomGameType,
+      createdAt: target.createdAt,
+    };
   }
 
   logout(token) {

@@ -116,13 +116,16 @@ This folder includes `render.yaml`:
 | `GET` | `/api/friends` | Bearer | Mutual friends list sorted by live presence |
 | `POST` | `/api/friends/add` | Bearer | Mutually add friend (`username`) |
 | `POST` | `/api/friends/remove` | Bearer | Mutually remove friend (`friendId`) |
+| `GET` | `/api/users/search?q=<name>` | Optional Bearer | Partial-name player search (never leaks email/hash) |
+| `GET` | `/api/users/:id/profile` | Optional Bearer | Public player profile, stats, gift counts & live presence |
+| `GET` | `/api/chat/global` | — | Recent global lobby chat history |
 | `POST` | `/api/auth/signup` | — | Register account (`name`, `email`, `password`, `avatarId`) |
 | `POST` | `/api/auth/login` | — | Login (`identifier` email or username, `password`) |
 | `GET` | `/api/auth/me` | Bearer | Restore session & fetch user |
 | `POST` | `/api/auth/profile` | Bearer | Update `name` / `avatarId` |
 | `POST` | `/api/auth/logout` | Bearer | Revoke session token |
 
-WebSocket endpoint: **`/ws`** (supports `hello`, `create_room`, `join_room`, `quick_match`, `move`, `draw_*`, `rps_pick`, `quiz_answer`, `candy_score`, `connect4_drop`, `scramble_guess`, `carrom_shot`, `send_gift`, `buy_coins`, `buy_frame`, `equip_frame`, `list_friends`, `add_friend`, `remove_friend`, `invite_friend`, `leaderboard`, `speaking`, `voice_signal`, `ping`).
+WebSocket endpoint: **`/ws`** (supports `hello`, `create_room`, `join_room`, `quick_match`, `move`, `draw_*`, `rps_pick`, `quiz_answer`, `candy_score`, `connect4_drop`, `scramble_guess`, `carrom_shot`, `send_gift`, `buy_coins`, `buy_frame`, `equip_frame`, `list_friends`, `add_friend`, `add_friend_by_id`, `remove_friend`, `invite_friend`, `get_profile`, `search_users`, `list_global_chat`, `send_global_chat`, `list_dms`, `get_dm_history`, `send_dm`, `mark_dm_seen`, `leaderboard`, `speaking`, `voice_signal`, `ping`).
 
 ---
 
