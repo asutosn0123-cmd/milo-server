@@ -6,6 +6,7 @@ const { WebSocketServer } = require('ws');
 const { RoomManager } = require('./roomManager');
 const { AuthStore } = require('./authStore');
 const { ChatStore } = require('./chatStore');
+const { MongoStore } = require('./mongoStore');
 const { GIFT_CATALOG, COIN_PACKS, FRAME_CATALOG } = require('./gameData');
 
 function loadEnvFile(filePath = path.join(__dirname, '.env')) {
@@ -34,6 +35,8 @@ const HOST = process.env.HOST || '0.0.0.0';
 const STATIC_DIR = process.env.STATIC_DIR || path.join(__dirname, '..', 'app', 'build', 'web');
 const DATA_FILE = process.env.DATA_FILE || path.join(__dirname, 'data', 'users.json');
 const CHAT_FILE = process.env.CHAT_FILE || path.join(path.dirname(DATA_FILE), 'chats.json');
+const MONGODB_URI = String(process.env.MONGODB_URI || '').trim();
+const MONGODB_DB_NAME = String(process.env.MONGODB_DB_NAME || '').trim();
 const CORS_ORIGIN = process.env.CORS_ORIGIN || '*';
 const TURN_DURATION_MS = Number(process.env.TURN_DURATION_MS || 20000);
 const RECONNECT_GRACE_MS = Number(process.env.RECONNECT_GRACE_MS || 30000);
@@ -41,8 +44,10 @@ const AUTH_RATE_LIMIT_MAX = Number(process.env.AUTH_RATE_LIMIT_MAX || 30);
 const AUTH_RATE_WINDOW_MS = 60 * 1000;
 const MAX_BODY_BYTES = 64 * 1024;
 
-const authStore = new AuthStore({ dataFile: DATA_FILE });
-const chatStore = new ChatStore({ dataFile: CHAT_FILE });
+let mongoStore = null;
+let storageMode = 'json';
+const authStore = new AuthStore({ dataFile: DATA_FILE, skipInitialLoad: Boolean(MONGODB_URI) });
+const chatStore = new ChatStore({ dataFile: CHAT_FILE, skipInitialLoad: Boolean(MONGODB_URI) });
 
 const authRateBuckets = new Map(); // ip -> { count, resetAt }
 
@@ -259,7 +264,7 @@ const server = http.createServer(async (req, res) => {
 
   const pathname = (req.url || '/').split('?')[0];
   if (pathname === '/health') {
-    respondJson(res, 200, { status: 'ok', ...roomManager.getStats() });
+    respondJson(res, 200, { status: 'ok', storage: storageMode, ...roomManager.getStats() });
     return;
   }
 
@@ -1291,16 +1296,112 @@ const heartbeat = setInterval(() => {
 }, 25000);
 if (heartbeat.unref) heartbeat.unref();
 
-server.listen(PORT, HOST, () => {
-  console.log(`Milo server listening on http://${HOST}:${PORT} (WebSocket at /ws)`);
-  console.log(`Data file: ${DATA_FILE} | Static dir: ${STATIC_DIR}`);
-  console.log(`CORS origin: ${CORS_ORIGIN} | Turn timer: ${TURN_DURATION_MS}ms`);
-});
+async function initStorage() {
+  if (!MONGODB_URI) {
+    storageMode = 'json';
+    return;
+  }
 
-function shutdown() {
+  const store = new MongoStore({ uri: MONGODB_URI, dbName: MONGODB_DB_NAME });
+  await store.connect();
+
+  const authData = await store.loadAuthState();
+  const chatData = await store.loadChatState();
+
+  // One-time safe migration from local JSON if MongoDB is brand new
+  let migratedUsers = false;
+  if (authData.users.length === 0 && fs.existsSync(DATA_FILE)) {
+    try {
+      const localAuth = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
+      if (Array.isArray(localAuth.users) && localAuth.users.length > 0) {
+        authData.users = localAuth.users;
+        authData.sessions = localAuth.sessions && typeof localAuth.sessions === 'object' ? localAuth.sessions : {};
+        migratedUsers = true;
+      }
+    } catch {
+      // Ignore unreadable local file during migration
+    }
+  }
+
+  let migratedChats = false;
+  if (
+    chatData.globalMessages.length === 0 &&
+    Object.keys(chatData.dmThreads).length === 0 &&
+    fs.existsSync(CHAT_FILE)
+  ) {
+    try {
+      const localChats = JSON.parse(fs.readFileSync(CHAT_FILE, 'utf8'));
+      const hasGlobal = Array.isArray(localChats.globalMessages) && localChats.globalMessages.length > 0;
+      const hasDms = localChats.dmThreads && typeof localChats.dmThreads === 'object' && Object.keys(localChats.dmThreads).length > 0;
+      if (hasGlobal || hasDms) {
+        chatData.globalMessages = hasGlobal ? localChats.globalMessages : [];
+        chatData.dmThreads = hasDms ? localChats.dmThreads : {};
+        migratedChats = true;
+      }
+    } catch {
+      // Ignore unreadable local file during migration
+    }
+  }
+
+  authStore.hydrate(authData);
+  chatStore.hydrate(chatData);
+  if (migratedUsers) {
+    await store.saveAuthState(authStore.users, authStore.sessions);
+    console.log(`[milo-server] Migrated ${authStore.users.length} user(s) from ${DATA_FILE} to MongoDB.`);
+  }
+  if (migratedChats) {
+    await store.saveChatState(chatStore.globalMessages, chatStore.dmThreads);
+    console.log(`[milo-server] Migrated chat history from ${CHAT_FILE} to MongoDB.`);
+  }
+
+  authStore.setPersistence({
+    onSave: (users, sessions) => store.saveAuthState(users, sessions),
+    disableFileSave: true,
+  });
+  chatStore.setPersistence({
+    onSave: (globalMessages, dmThreads) => store.saveChatState(globalMessages, dmThreads),
+    disableFileSave: true,
+  });
+
+  mongoStore = store;
+  storageMode = 'mongodb';
+}
+
+async function startServer() {
+  try {
+    await initStorage();
+  } catch (err) {
+    console.error('[milo-server] Failed to initialize MongoDB storage:', err?.message || err);
+    process.exit(1);
+  }
+
+  server.listen(PORT, HOST, () => {
+    console.log(`Milo server listening on http://${HOST}:${PORT} (WebSocket at /ws)`);
+    if (storageMode === 'mongodb' && mongoStore) {
+      console.log(`Storage: MongoDB (db: ${mongoStore.dbName}) | Loaded users: ${authStore.users.length} | Static dir: ${STATIC_DIR}`);
+    } else {
+      console.log(`Storage: JSON file (${DATA_FILE}) | Static dir: ${STATIC_DIR}`);
+    }
+    console.log(`CORS origin: ${CORS_ORIGIN} | Turn timer: ${TURN_DURATION_MS}ms`);
+  });
+}
+
+startServer();
+
+let shuttingDown = false;
+async function shutdown() {
+  if (shuttingDown) return;
+  shuttingDown = true;
   clearInterval(heartbeat);
   clearInterval(rateCleanup);
   roomManager.dispose();
+  if (mongoStore) {
+    try {
+      await mongoStore.close();
+    } catch (err) {
+      console.error('[milo-server] Error closing MongoDB:', err?.message || err);
+    }
+  }
   wss.close(() => server.close(() => process.exit(0)));
 }
 

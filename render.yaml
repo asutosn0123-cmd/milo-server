@@ -2,7 +2,7 @@ services:
   - type: web
     name: milo-server
     runtime: node
-    plan: starter
+    plan: free
     buildCommand: npm ci --omit=dev
     startCommand: node index.js
     healthCheckPath: /health
@@ -11,8 +11,12 @@ services:
         value: production
       - key: HOST
         value: 0.0.0.0
+      - key: MONGODB_URI
+        sync: false
+      - key: MONGODB_DB_NAME
+        value: milo
       - key: DATA_FILE
-        value: /var/data/users.json
+        value: ./data/users.json
       - key: CORS_ORIGIN
         value: "*"
       - key: TURN_DURATION_MS
@@ -21,7 +25,3 @@ services:
         value: "30000"
       - key: AUTH_RATE_LIMIT_MAX
         value: "30"
-    disk:
-      name: milo-data
-      mountPath: /var/data
-      sizeGB: 1

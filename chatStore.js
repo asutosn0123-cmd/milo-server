@@ -11,11 +11,27 @@ function dmThreadKey(a, b) {
 }
 
 class ChatStore {
-  constructor({ dataFile } = {}) {
+  constructor({ dataFile, onSave, disableFileSave = false, skipInitialLoad = false } = {}) {
     this.dataFile = dataFile || path.join(__dirname, 'data', 'chats.json');
+    this.onSave = typeof onSave === 'function' ? onSave : null;
+    this.disableFileSave = Boolean(disableFileSave);
     this.globalMessages = [];
     this.dmThreads = {}; // threadKey -> Message[]
-    this._load();
+    if (!skipInitialLoad) {
+      this._load();
+    }
+  }
+
+  hydrate({ globalMessages, dmThreads } = {}) {
+    this.globalMessages = Array.isArray(globalMessages)
+      ? globalMessages.slice(-MAX_GLOBAL_MESSAGES)
+      : [];
+    this.dmThreads = dmThreads && typeof dmThreads === 'object' ? dmThreads : {};
+  }
+
+  setPersistence({ onSave, disableFileSave = true } = {}) {
+    this.onSave = typeof onSave === 'function' ? onSave : null;
+    this.disableFileSave = Boolean(disableFileSave);
   }
 
   _load() {
@@ -35,6 +51,10 @@ class ChatStore {
   }
 
   _save() {
+    if (this.onSave) {
+      this.onSave(this.globalMessages, this.dmThreads);
+    }
+    if (this.disableFileSave) return;
     try {
       const dir = path.dirname(this.dataFile);
       if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });

@@ -42,9 +42,23 @@ function hashToken(token) {
 class AuthStore {
   constructor(options = {}) {
     this.dataFile = options.dataFile || DEFAULT_DATA_FILE;
+    this.onSave = typeof options.onSave === 'function' ? options.onSave : null;
+    this.disableFileSave = Boolean(options.disableFileSave);
     this.users = []; // [{ id, name, email, emailLower, nameLower, avatarId, salt, passwordHash, coins, wins, streak, createdAt }]
     this.sessions = {}; // tokenHash -> { userId, createdAt }
-    this._load();
+    if (!options.skipInitialLoad) {
+      this._load();
+    }
+  }
+
+  hydrate({ users, sessions } = {}) {
+    this.users = Array.isArray(users) ? users : [];
+    this.sessions = sessions && typeof sessions === 'object' ? sessions : {};
+  }
+
+  setPersistence({ onSave, disableFileSave = true } = {}) {
+    this.onSave = typeof onSave === 'function' ? onSave : null;
+    this.disableFileSave = Boolean(disableFileSave);
   }
 
   _load() {
@@ -63,6 +77,10 @@ class AuthStore {
   }
 
   _save() {
+    if (this.onSave) {
+      this.onSave(this.users, this.sessions);
+    }
+    if (this.disableFileSave) return;
     const dir = path.dirname(this.dataFile);
     if (!fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true });

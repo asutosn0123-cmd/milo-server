@@ -90,13 +90,21 @@ pm2 startup
 
 ---
 
-## 5. Cloud PaaS (Render)
+## 5. Cloud PaaS (Render + MongoDB Atlas Free)
 
-This folder includes `render.yaml`:
-1. Push the `server/` directory to a GitHub repo.
-2. In Render, create a **Blueprint** pointing to the repo.
-3. Render automatically provisions the Node service, `/health` check, and a 1 GB persistent disk at `/var/data` (`DATA_FILE=/var/data/users.json`).
-4. Set the Milo APK Server URL to `wss://<your-render-service>.onrender.com/ws`.
+On Render's **Free** tier, local files inside `data/` are wiped on every deploy/restart. Connect a free **MongoDB Atlas** database so accounts, coins, wins, friends, gifts, and DMs stay saved permanently:
+
+1. Create a free **M0** cluster at https://www.mongodb.com/atlas.
+2. Under **Database Access**, create a DB user & password.
+3. Under **Network Access**, add `0.0.0.0/0` (allows Render's dynamic IPs to connect).
+4. Click **Connect → Drivers** and copy your connection string (`mongodb+srv://...`). Append `/milo` before `?retryWrites=...` (or set `MONGODB_DB_NAME=milo`).
+5. In **Render → your service → Environment**, add:
+   - `MONGODB_URI` = your MongoDB Atlas connection string
+   - `MONGODB_DB_NAME` = `milo` *(optional)*
+6. Redeploy — check `GET /health` returns `"storage":"mongodb"`.
+7. You can inspect all saved users anytime inside MongoDB Atlas → **Browse Collections → `milo` → `users`**, `sessions`, `global_messages`, `dm_threads`.
+
+*(When `MONGODB_URI` is unset, the server falls back automatically to local JSON files at `DATA_FILE` / `CHAT_FILE`.)*
 
 ---
 
